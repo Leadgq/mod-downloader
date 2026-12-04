@@ -25,13 +25,12 @@ export function useDownloadsPage() {
     { key: 'complete', label: '已完成' },
     { key: 'cancelled', label: '已取消' }
   ]
-  const matches = (task, key) =>
-    key === 'all' ||
-    (key === 'ongoing'
-      ? !isHistory(task)
-      : key === 'complete'
-        ? ['complete', 'partial'].includes(task.status)
-        : task.status === key)
+  function matches(task, key) {
+    if (key === 'all') return true
+    if (key === 'ongoing') return !isHistory(task)
+    if (key === 'complete') return ['complete', 'partial'].includes(task.status)
+    return task.status === key
+  }
   const counts = computed(() =>
     Object.fromEntries(
       filters.map(({ key }) => [key, state.tasks.filter((task) => matches(task, key)).length])
