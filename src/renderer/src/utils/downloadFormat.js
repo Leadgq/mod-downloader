@@ -4,10 +4,11 @@ export const statusLabels = {
   paused: '已暂停',
   error: '下载失败',
   complete: '已完成',
+  partial: '部分完成',
   cancelled: '已取消'
 }
 
-export const isHistory = (task) => ['complete', 'cancelled'].includes(task.status)
+export const isHistory = (task) => ['complete', 'partial', 'cancelled'].includes(task.status)
 
 export function displayName(task) {
   if (task.filename) return task.filename

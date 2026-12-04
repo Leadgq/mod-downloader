@@ -225,6 +225,35 @@ test('启动失败保留错误，修复后可以重试；无效输入不添加�
   assert.equal(f.manager.list().tasks.length, 0)
 })
 
+test('清空所有记录会停止未结束任务并保留本地文件', async (t) => {
+  const f = fixture(t)
+  const a = await f.add('a')
+  const b = await f.add('b')
+  const c = await f.add('c')
+  f.complete(a)
+  await until(() => f.task(a).status === 'complete' && f.task(c).status === 'active')
+  await f.manager.pause(b)
+  for (const name of ['a', 'b', 'c']) writeFileSync(join(f.dir, `${name}.zip`), name)
+
+  const result = await f.manager.clearAll()
+  assert.deepEqual(result.tasks, [])
+  assert.deepEqual(f.manager.list().tasks, [])
+  assert.deepEqual(JSON.parse(readFileSync(f.historyPath, 'utf8')).tasks, [])
+  assert.ok([...f.records.values()].every((record) => record.id === a))
+  for (const name of ['a', 'b', 'c'])
+    assert.equal(readFileSync(join(f.dir, `${name}.zip`), 'utf8'), name)
+
+  const restored = createTaskManager({
+    driver: f.driver,
+    historyPath: f.historyPath,
+    pollMs: 10000
+  })
+  t.after(() => restored.destroy())
+  assert.deepEqual(restored.list().tasks, [])
+  await f.add('new')
+  assert.equal(f.manager.list().tasks.length, 1)
+})
+
 test('引擎请求超时停止所有运行和排队任务，避免错误释放位置', async (t) => {
   const f = fixture(t)
   await f.add('a')

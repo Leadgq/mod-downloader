@@ -33,7 +33,7 @@ export function createAria2Service({ getWindow }) {
       if (window && !window.isDestroyed() && window.isFocused()) return
       if (!Notification.isSupported()) return
       const notification = new Notification({
-        title: '下载完成',
+        title: task.status === 'partial' ? '文件不完整，已合并可用部分' : '下载完成',
         body: task.filename || '文件已下载完成'
       })
       notifications.add(notification)
@@ -54,7 +54,8 @@ export function createAria2Service({ getWindow }) {
     async openTarget(id, kind, shell) {
       const task = manager.list().tasks.find((item) => item.id === id)
       if (!task) throw new Error('任务不存在')
-      if (kind === 'file' && task.status !== 'complete') throw new Error('文件尚未下载完成')
+      if (kind === 'file' && !['complete', 'partial'].includes(task.status))
+        throw new Error('文件尚未下载完成')
       const target = kind === 'file' ? task.filePath || join(task.dir, task.filename) : task.dir
       if (!existsSync(target))
         throw new Error(kind === 'file' ? '文件不存在，可能已被移动或删除' : '保存目录不存在')

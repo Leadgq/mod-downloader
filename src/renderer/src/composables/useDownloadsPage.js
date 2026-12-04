@@ -1,5 +1,5 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { ElMessage, ElNotification } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useConfigStore } from '@renderer/store'
 import { bytes, displayName, isHistory } from '../utils/downloadFormat'
 
@@ -11,6 +11,7 @@ export function useDownloadsPage() {
   const filter = ref('all')
   const search = ref('')
   const pending = reactive(new Set())
+  const clearing = ref(false)
   const dialogVisible = ref(false)
   const editingId = ref(null)
   const submitting = ref(false)
@@ -25,7 +26,12 @@ export function useDownloadsPage() {
     { key: 'cancelled', label: '已取消' }
   ]
   const matches = (task, key) =>
-    key === 'all' || (key === 'ongoing' ? !isHistory(task) : task.status === key)
+    key === 'all' ||
+    (key === 'ongoing'
+      ? !isHistory(task)
+      : key === 'complete'
+        ? ['complete', 'partial'].includes(task.status)
+        : task.status === key)
   const counts = computed(() =>
     Object.fromEntries(
       filters.map(({ key }) => [key, state.tasks.filter((task) => matches(task, key)).length])
@@ -77,11 +83,11 @@ export function useDownloadsPage() {
     }
   }
   function showCompletion(task) {
-    playCompletionSound()
+    if (task.status === 'complete') playCompletionSound()
     ElNotification({
-      title: '下载完成',
+      title: task.status === 'partial' ? '文件不完整，已合并可用部分' : '下载完成',
       message: `${displayName(task)} · 点击打开所在文件夹`,
-      type: 'success',
+      type: task.status === 'partial' ? 'warning' : 'success',
       position: 'bottom-right',
       duration: 8000,
       onClick: () => void openTarget(task, 'dir')
@@ -93,9 +99,9 @@ export function useDownloadsPage() {
       const previous = new Map(state.tasks.map((task) => [task.id, task.status]))
       for (const task of data.tasks) {
         if (
-          task.status === 'complete' &&
+          ['complete', 'partial'].includes(task.status) &&
           previous.has(task.id) &&
-          previous.get(task.id) !== 'complete'
+          !['complete', 'partial'].includes(previous.get(task.id))
         ) {
           showCompletion(task)
         }
@@ -123,6 +129,29 @@ export function useDownloadsPage() {
       ElMessage.error(error.message)
     } finally {
       pending.delete(task.id)
+    }
+  }
+  async function clearAll() {
+    if (clearing.value || !state.tasks.length) return
+    try {
+      await ElMessageBox.confirm(
+        '将停止正在下载的任务并清空所有记录。已下载的文件和临时分片会保留在原位置。',
+        '清空所有记录',
+        { confirmButtonText: '清空记录', cancelButtonText: '取消', type: 'warning' }
+      )
+    } catch {
+      return
+    }
+    clearing.value = true
+    try {
+      apply(await window.api.clearAll())
+      filter.value = 'all'
+      search.value = ''
+      ElMessage.success('记录已清空，下载文件已保留')
+    } catch (error) {
+      ElMessage.error(error.message)
+    } finally {
+      clearing.value = false
     }
   }
   function openNew() {
@@ -238,6 +267,7 @@ export function useDownloadsPage() {
     filter,
     search,
     pending,
+    clearing,
     dialogVisible,
     editingId,
     submitting,
@@ -252,6 +282,7 @@ export function useDownloadsPage() {
     visibleTasks,
     load,
     operate,
+    clearAll,
     openNew,
     editTask,
     resume,

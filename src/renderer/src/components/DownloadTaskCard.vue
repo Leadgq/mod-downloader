@@ -11,7 +11,7 @@
       <span class="status-label" :class="task.status"><i></i>{{ labels[task.status] }}</span>
     </div>
 
-    <template v-if="!isHistory(task)">
+    <template v-if="!isHistory(task) || task.status === 'partial'">
       <div class="progress-caption font-mono-num">
         <span
           >{{ bytes(task.completedLength) }} /
@@ -20,10 +20,10 @@
         <span>{{ Math.floor(task.percent || 0) }}%</span>
       </div>
       <el-progress
-        :percentage="Math.min(100, Math.round(task.percent || 0))"
+        :percentage="Math.min(task.status === 'partial' ? 99 : 100, Math.round(task.percent || 0))"
         :show-text="false"
         :stroke-width="5"
-        :color="task.status === 'error' ? '#f07178' : '#3ddc97'"
+        :color="['error', 'partial'].includes(task.status) ? '#f07178' : '#3ddc97'"
       />
     </template>
 
@@ -31,7 +31,8 @@
       <div class="task-detail">
         <template v-if="task.status === 'active'">
           <span class="speed font-mono-num">{{ bytes(task.downloadSpeed) }}/s</span>
-          <span>剩余 {{ remaining(task) }}</span>
+          <span v-if="task.detailMessage" class="task-phase">{{ task.detailMessage }}</span>
+          <span v-else>剩余 {{ remaining(task) }}</span>
           <span>{{ task.connections }} / {{ task.connectionsLimit }} 连接</span>
         </template>
         <span v-else-if="task.status === 'waiting'">等待空闲位置，自动开始</span>
@@ -40,6 +41,9 @@
         }}</span>
         <span v-else-if="task.status === 'complete'"
           >{{ bytes(task.totalLength) }} · 完成于 {{ date(task.completedAt) }}</span
+        >
+        <span v-else-if="task.status === 'partial'"
+          >已合并可用部分 · {{ date(task.completedAt) }}</span
         >
         <span v-else-if="task.status === 'cancelled'">已取消 · 已下载的文件仍保留</span>
         <span v-else class="error-text">下载失败</span>
@@ -94,7 +98,7 @@
         >
         <template v-else>
           <el-button
-            v-if="task.status === 'complete'"
+            v-if="['complete', 'partial'].includes(task.status)"
             size="small"
             type="primary"
             plain
@@ -215,6 +219,7 @@ const labels = statusLabels
   color: var(--accent);
 }
 .status-label.error,
+.status-label.partial,
 .error-text,
 .task-error,
 .form-error {
@@ -247,6 +252,9 @@ const labels = statusLabels
 }
 .speed {
   color: var(--accent);
+}
+.task-phase {
+  color: #b8a2e8;
 }
 .task-actions {
   display: flex;

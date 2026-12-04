@@ -110,6 +110,52 @@ test('真实引擎缺失与无法执行均返回错误', async () => {
 })
 
 test(
+  '真实 aria2：清空记录停止下载但保留已下载文件',
+  { skip: process.platform !== 'win32' || !existsSync(exe), timeout: 30000 },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mod-aria2-clear-'))
+    const data = Buffer.alloc(4 * 1024 * 1024, 51)
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Length': data.length })
+      let offset = 0
+      const timer = setInterval(() => {
+        const next = Math.min(offset + 32768, data.length)
+        res.write(data.subarray(offset, next))
+        offset = next
+        if (offset === data.length) {
+          clearInterval(timer)
+          res.end()
+        }
+      }, 20)
+      res.once('close', () => clearInterval(timer))
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => {
+      server.closeAllConnections()
+      server.close()
+    })
+    const historyPath = join(dir, 'history.json')
+    const manager = createTaskManager({
+      driver: createAria2Driver({ exe }),
+      historyPath,
+      pollMs: 50
+    })
+    t.after(() => manager.destroy())
+    await manager.add({
+      url: `http://127.0.0.1:${server.address().port}/file.bin`,
+      dir,
+      filename: 'file.bin',
+      connections: 1
+    })
+    await until(() => manager.list().tasks[0].completedLength > 131072)
+    await manager.clearAll()
+    assert.deepEqual(manager.list().tasks, [])
+    assert.deepEqual(JSON.parse(readFileSync(historyPath, 'utf8')).tasks, [])
+    assert.equal(existsSync(join(dir, 'file.bin')), true)
+  }
+)
+
+test(
   '真实 aria2 异常退出后任务失败，重试重新启动引擎',
   { skip: process.platform !== 'win32' || !existsSync(exe) },
   async (t) => {

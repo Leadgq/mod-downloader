@@ -591,7 +591,59 @@ test('自适应调速：降到 1 后，实际下载并发逐级恢复到设定�
   assert.deepEqual(readFileSync(join(dir, 'recover.ts')), Buffer.concat(segments))
 })
 
-test('自适应调速：单分片始终失败达到上限后任务报错，其余分片保留', async (t) => {
+test('98% 以上分片可用时，跳过坏分片并生成明确标记的不完整文件', async (t) => {
+  const { createTaskManager } = await import('../../src/main/task-manager.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'mod-hls-partial-'))
+  const source = 'https://example.test/video.m3u8'
+  const segments = Array.from({ length: 100 }, (_, index) => Buffer.alloc(64, index))
+  const requestedRanges = []
+  let brokenRequests = 0
+  const driver = createHlsDriver({
+    errorBackoffBaseMs: 1,
+    fetchImpl: async (url, options) => {
+      if (url === source)
+        return new Response(
+          [
+            '#EXTM3U',
+            ...segments.flatMap((_, index) => ['#EXTINF:1,', `s${index}.ts`]),
+            '#EXT-X-ENDLIST'
+          ].join('\n')
+        )
+      requestedRanges.push(options.headers.Range)
+      const index = Number(new URL(url).pathname.match(/s(\d+)\.ts$/)?.[1])
+      if (index === 98) {
+        brokenRequests++
+        throw new Error('net::ERR_CONTENT_LENGTH_MISMATCH')
+      }
+      return new Response(segments[index])
+    }
+  })
+  const manager = createTaskManager({
+    driver,
+    historyPath: join(dir, 'history.json'),
+    pollMs: 10,
+    saveMs: 20
+  })
+  t.after(() => manager.destroy())
+  await manager.add({ url: source, dir, filename: 'video.ts', connections: 4 })
+  await until(() => manager.list().tasks[0].status === 'partial')
+  const task = manager.list().tasks[0]
+  assert.equal(task.percent, 99)
+  assert.equal(brokenRequests, 1, '长度不匹配的分片不应反复请求')
+  assert.match(task.errorMessage, /1 个分片无法下载/)
+  assert.match(task.filename, /不完整/)
+  assert.equal(existsSync(join(dir, 'video.ts')), false)
+  assert.deepEqual(
+    readFileSync(task.filePath),
+    Buffer.concat(segments.filter((_, index) => index !== 98))
+  )
+  assert.ok(
+    requestedRanges.every((range) => range === undefined),
+    '不应再请求 Range 补齐'
+  )
+})
+
+test('自适应调速：单分片始终失败且不足 98% 时任务报错，其余分片保留', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mod-hls-'))
   const total = 4
   const segments = Array.from({ length: total }, (_, i) => Buffer.alloc(1200, i + 1))
@@ -635,7 +687,7 @@ test('自适应调速：单分片始终失败达到上限后任务报错，其�
     status = await driver.status(gid)
     return status.status === 'error'
   }, 20000)
-  assert.match(status.errorMessage, /分片 3 连续下载失败/)
+  assert.match(status.errorMessage, /分片 3 下载失败/)
   // 好的分片应已落盘，等修好线路后重试可续传
   const parts = readdirSync(join(dir, '.broken.ts.hls-parts')).filter((name) =>
     name.endsWith('.part')

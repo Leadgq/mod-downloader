@@ -39,6 +39,10 @@ function httpMessage(status) {
   return `请求失败（${status}）`
 }
 
+function isLengthMismatch(error) {
+  return /ERR_CONTENT_LENGTH_MISMATCH|响应长度与 Content-Length 不一致/i.test(error.message || '')
+}
+
 function abortableSleep(ms, signal) {
   return new Promise((resolve, reject) => {
     const onAbort = () => {
@@ -135,7 +139,7 @@ export function createHlsDriver({
     }
   }
 
-  async function request(job, url, range) {
+  async function request(job, url, range, onRetry) {
     const headers = { 'User-Agent': userAgent, Connection: 'close', 'Accept-Encoding': 'identity' }
     if (job.cookie) headers.Cookie = job.cookie
     if (range) headers.Range = `bytes=${range.offset}-${range.offset + range.length - 1}`
@@ -189,8 +193,11 @@ export function createHlsDriver({
       } catch (error) {
         if (error.name === 'AbortError') throw error
         lastError = error
-        if (error.fatal) throw error
-        if (attempt < maxRetries) await abortableSleep(300 * 2 ** attempt, job.controller.signal)
+        if (error.fatal || (onRetry && isLengthMismatch(error))) throw error
+        if (attempt < maxRetries) {
+          onRetry?.(error, attempt + 1, maxRetries + 1)
+          await abortableSleep(300 * 2 ** attempt, job.controller.signal)
+        }
       }
     }
     throw lastError
@@ -313,6 +320,9 @@ export function createHlsDriver({
       throw new Error('此播放列表需要 FFmpeg 合成音轨或处理初始化段切换，请安装项目内置 FFmpeg')
     }
     const resources = [...segments, ...maps]
+    resources.forEach((resource, index) => {
+      resource.index = index
+    })
     // 在决定复用分片前验证实际 Key，避免同 URI 的密钥轮换或继续下载时的旧缓存。
     for (const resource of resources) {
       job.controller.signal.throwIfAborted()
@@ -375,7 +385,10 @@ export function createHlsDriver({
   async function downloadSegment(job, index) {
     const segment = job.plan.resources[index]
     const startedAt = Date.now()
-    let { buffer } = await request(job, segment.url, segment.range)
+    let { buffer } = await request(job, segment.url, segment.range, (error, attempt, total) => {
+      job.retryingIndex = index
+      job.detailMessage = `分片 ${index + 1} 请求重试（${attempt}/${total}）：${error.message}`
+    })
     if (segment.key) {
       const key = await loadKey(job, segment.key)
       buffer = aesDecrypt(buffer, key, ivBuffer(segment.key.iv, segment.sequence))
@@ -390,6 +403,10 @@ export function createHlsDriver({
     job.doneSet.add(index)
     job.done++
     job.completedBytes += buffer.length
+    if (job.retryingIndex === index) {
+      job.retryingIndex = -1
+      job.detailMessage = ''
+    }
     refreshEstimate(job)
     log(`${job.gid} 分片${index} 完成 (${Date.now() - startedAt}ms, ${buffer.length}字节)`)
   }
@@ -438,7 +455,7 @@ export function createHlsDriver({
       `#EXT-X-TARGETDURATION:${Math.ceil(Math.max(...track.segments.map((item) => item.duration)))}`
     ]
     let previousMap = null
-    for (const segment of track.segments) {
+    for (const segment of track.segments.filter((item) => usableSegment(job, item))) {
       if (segment.discontinuity) lines.push('#EXT-X-DISCONTINUITY')
       if (segment.map && segment.map.file !== previousMap) {
         lines.push(`#EXT-X-MAP:URI="${segment.map.file}"`)
@@ -452,14 +469,21 @@ export function createHlsDriver({
     return path
   }
 
-  async function merge(job) {
+  function usableSegment(job, segment) {
+    return job.doneSet.has(segment.index) && (!segment.map || job.doneSet.has(segment.map.index))
+  }
+
+  async function merge(job, partial = false) {
     const temp = join(job.partsDir, 'output.merging')
-    let finalPath = job.finalPath
+    let finalPath = partial ? job.finalPath.replace(/(\.[^.]+)$/, '-不完整$1') : job.finalPath
+    if (existsSync(finalPath)) throw new Error(`目标文件已存在：${finalPath}`)
     rmSync(temp, { force: true })
     try {
       if (job.plan.needsMux) {
         const args = ['-y']
         for (const track of job.plan.tracks) {
+          if (!track.segments.some((segment) => usableSegment(job, segment)))
+            throw new Error(`音视频轨道 ${track.id} 没有可用分片，无法合并`)
           const playlist = await localPlaylist(job, track)
           args.push(
             '-protocol_whitelist',
@@ -489,11 +513,12 @@ export function createHlsDriver({
       } else {
         const track = job.plan.tracks[0]
         const chunks = async function* () {
-          if (track.segments[0].map) {
+          const available = track.segments.filter((segment) => usableSegment(job, segment))
+          if (available[0]?.map) {
             job.controller.signal.throwIfAborted()
-            yield await readFile(join(job.partsDir, track.segments[0].map.file))
+            yield await readFile(join(job.partsDir, available[0].map.file))
           }
-          for (const segment of track.segments) {
+          for (const segment of available) {
             job.controller.signal.throwIfAborted()
             yield await readFile(join(job.partsDir, segment.file))
           }
@@ -507,27 +532,35 @@ export function createHlsDriver({
       // 简单 TS 可以直接保存；有 FFmpeg 时无损转封装。源分片保留到最终发布成功。
       if (!job.plan.needsMux && ffmpegPath && existsSync(ffmpegPath)) {
         const probe = await runFfmpeg(job, ['-i', temp], true)
-        if (!/Stream #\d+:\d+.*: (Video|Audio):/.test(probe.stderr)) {
+        if (!partial && !/Stream #\d+:\d+.*: (Video|Audio):/.test(probe.stderr)) {
           throw new Error('FFmpeg 无法识别下载内容中的音视频流')
         }
         const hasVideo = /Stream #\d+:\d+.*: Video:/.test(probe.stderr)
-        if (!job.plan.tracks[0].maps.length) {
-          const target = job.finalPath.replace(/\.[^.]+$/, hasVideo ? '.mp4' : '.m4a')
+        if (
+          !job.plan.tracks[0].maps.length &&
+          /Stream #\d+:\d+.*: (Video|Audio):/.test(probe.stderr)
+        ) {
+          const target = finalPath.replace(/\.[^.]+$/, hasVideo ? '.mp4' : '.m4a')
           if (existsSync(target)) throw new Error(`目标文件已存在：${target}`)
           output = join(job.partsDir, 'output.remuxing')
-          await runFfmpeg(job, [
-            '-y',
-            '-i',
-            temp,
-            '-c',
-            'copy',
-            '-movflags',
-            '+faststart',
-            '-f',
-            hasVideo ? 'mp4' : 'ipod',
-            output
-          ])
-          finalPath = target
+          const result = await runFfmpeg(
+            job,
+            [
+              '-y',
+              '-i',
+              temp,
+              '-c',
+              'copy',
+              '-movflags',
+              '+faststart',
+              '-f',
+              hasVideo ? 'mp4' : 'ipod',
+              output
+            ],
+            partial
+          )
+          if (result.ok) finalPath = target
+          else output = temp
         }
       }
       job.controller.signal.throwIfAborted()
@@ -538,10 +571,15 @@ export function createHlsDriver({
         rmSync(finalPath, { force: true })
         job.controller.signal.throwIfAborted()
       }
-      job.completedBytes = size
-      job.totalEstimate = size
+      if (!partial) {
+        job.completedBytes = size
+        job.totalEstimate = size
+      }
       job.finalPath = finalPath
-      job.status = 'complete'
+      if (partial) {
+        job.errorMessage = `有 ${job.plan.total - job.done} 个分片无法下载，已合并可用部分；播放可能中断或缺少声音。${job.firstFailure}`
+      }
+      job.status = partial ? 'partial' : 'complete'
       try {
         rmSync(job.partsDir, { recursive: true, force: true })
       } catch {
@@ -593,13 +631,19 @@ export function createHlsDriver({
           if (error.name === 'AbortError') throw error
           job.attempts[index] = (job.attempts[index] || 0) + 1
           log(`${job.gid} 分片${index} 第${job.attempts[index]}次失败: ${error.message}`)
-          if (error.fatal || job.attempts[index] >= job.maxSegmentAttempts) {
-            job.status = 'error'
-            job.errorMessage = `分片 ${index + 1} 连续下载失败：${error.message}`
-            log(`${job.gid} 任务失败: ${job.errorMessage}`)
-            job.controller.abort()
-            throw error
+          if (
+            error.fatal ||
+            isLengthMismatch(error) ||
+            job.attempts[index] >= job.maxSegmentAttempts
+          ) {
+            job.failedSet.add(index)
+            job.firstFailure ||= `分片 ${index + 1} 下载失败：${error.message}`
+            job.detailMessage = `分片 ${index + 1} 已跳过，继续处理其余分片…`
+            log(`${job.gid} 跳过无法下载的分片${index}: ${error.message}`)
+            continue
           }
+          job.retryingIndex = index
+          job.detailMessage = `分片 ${index + 1} 重试中（${job.attempts[index]}/${job.maxSegmentAttempts}）：${error.message}`
           throttleDown(job)
           const delay = Math.min(
             errorBackoffMaxMs,
@@ -664,13 +708,20 @@ export function createHlsDriver({
       if (job.status !== 'active' || job.controller.signal.aborted) return
       if (job.done >= job.plan.total) {
         job.totalEstimate = Math.max(job.totalEstimate, job.completedBytes)
+        job.detailMessage = '分片已下载，正在合并文件…'
         log(`${job.gid} 全部分片完成，开始合并 ${job.finalPath}`)
         await merge(job)
+        job.detailMessage = ''
         log(`${job.gid} 任务完成 -> ${job.finalPath}`)
+      } else if (job.done / job.plan.total >= 0.98) {
+        job.detailMessage = `有 ${job.plan.total - job.done} 个分片无法下载，正在合并已下载部分…`
+        log(`${job.gid} 部分分片失败，尝试合并 ${job.done}/${job.plan.total}`)
+        await merge(job, true)
+        job.detailMessage = ''
+        log(`${job.gid} 不完整文件已生成 -> ${job.finalPath}`)
       } else {
-        // 有分片始终没下下来（不应发生），避免任务卡在 active
         job.status = 'error'
-        job.errorMessage = '部分分片未能下载，请重试任务'
+        job.errorMessage = `${job.firstFailure || '部分分片未能下载'}；成功分片不足 98%，未合并文件`
       }
     } catch (error) {
       if (!['paused', 'cancelled'].includes(job.status) && error.name !== 'AbortError') {
@@ -702,8 +753,10 @@ export function createHlsDriver({
       status,
       totalLength: total,
       completedLength: job.completedBytes,
+      progressPercent: job.plan ? (job.done / job.plan.total) * 100 : 0,
       downloadSpeed: job.status === 'active' ? Math.round(job.speed) : 0,
       connections: job.status === 'active' ? job.activeWorkers : 0,
+      detailMessage: job.status === 'active' ? job.detailMessage : '',
       errorMessage: job.errorMessage,
       files: [{ path: job.finalPath }]
     }
@@ -730,11 +783,15 @@ export function createHlsDriver({
         controller: new AbortController(),
         status: 'active',
         errorMessage: '',
+        detailMessage: '',
+        retryingIndex: -1,
         finalPath: join(task.dir, targetName(task, task.uri, ext)),
         partsDir: '',
         plan: null,
         keys: new Map(),
         doneSet: new Set(),
+        failedSet: new Set(),
+        firstFailure: '',
         done: 0,
         cursor: 0,
         retries: [],
@@ -776,11 +833,15 @@ export function createHlsDriver({
       job.controller = new AbortController()
       job.status = 'active'
       job.errorMessage = ''
+      job.detailMessage = ''
+      job.retryingIndex = -1
       job.lastSample = { time: 0, bytes: 0 }
       // 手动继续 = 全新开始：丢弃毒队列和内存里的旧列表（重拉可拿到新签名地址），
       // 清零计数（completedBytes 会在扫描磁盘分片时重建，不清会翻倍）
       job.attempts = {}
       job.retries = []
+      job.failedSet.clear()
+      job.firstFailure = ''
       job.plan = null
       job.completedBytes = 0
       job.totalEstimate = 0
@@ -795,7 +856,7 @@ export function createHlsDriver({
     async remove(gid) {
       const job = jobs.get(gid)
       if (!job) return
-      job.status = job.status === 'complete' ? job.status : 'cancelled'
+      job.status = ['complete', 'partial'].includes(job.status) ? job.status : 'cancelled'
       job.controller.abort()
       if (job.runPromise) await job.runPromise.catch(() => {})
       jobs.delete(gid)

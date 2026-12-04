@@ -36,14 +36,23 @@
             {{ item.label }} <span>{{ counts[item.key] }}</span>
           </button>
         </div>
-        <el-input
-          v-model="search"
-          class="search"
-          :prefix-icon="Search"
-          placeholder="搜索文件名"
-          aria-label="搜索文件名"
-          clearable
-        />
+        <div class="toolbar-actions">
+          <el-input
+            v-model="search"
+            class="search"
+            :prefix-icon="Search"
+            placeholder="搜索文件名"
+            aria-label="搜索文件名"
+            clearable
+          />
+          <el-button
+            type="danger"
+            plain
+            :disabled="loading || clearing || !state.tasks.length"
+            @click="clearAll"
+            >清空所有记录</el-button
+          >
+        </div>
       </div>
 
       <div v-if="loading" class="empty-state" role="status">正在读取下载记录…</div>
@@ -127,6 +136,7 @@ const {
   filter,
   search,
   pending,
+  clearing,
   dialogVisible,
   editingId,
   submitting,
@@ -141,6 +151,7 @@ const {
   visibleTasks,
   load,
   operate,
+  clearAll,
   openNew,
   editTask,
   resume,
@@ -239,6 +250,12 @@ h1 {
 }
 .search {
   width: 200px;
+}
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 .empty-state {
   min-height: 330px;

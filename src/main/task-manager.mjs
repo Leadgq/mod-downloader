@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 
-const unfinished = (task) => !['complete', 'cancelled'].includes(task.status)
+const unfinished = (task) => !['complete', 'partial', 'cancelled'].includes(task.status)
 const number = (value) => Math.max(0, Number(value) || 0)
 
 function parameters(payload) {
@@ -76,7 +76,9 @@ export function createTaskManager({
         if (
           typeof task.id !== 'string' ||
           !Array.isArray(task.query) ||
-          !['active', 'waiting', 'paused', 'error', 'complete', 'cancelled'].includes(task.status)
+          !['active', 'waiting', 'paused', 'error', 'complete', 'partial', 'cancelled'].includes(
+            task.status
+          )
         )
           throw new Error('任务记录不完整')
         parameters({ ...task, connections: task.connectionsLimit })
@@ -140,29 +142,32 @@ export function createTaskManager({
     return task
   }
   function update(task, status) {
-    const wasComplete = task.status === 'complete'
+    const wasComplete = ['complete', 'partial'].includes(task.status)
     task.completedLength = number(status.completedLength)
     task.totalLength = number(status.totalLength)
     task.downloadSpeed = status.status === 'active' ? number(status.downloadSpeed) : 0
     task.connections = status.status === 'active' ? number(status.connections) : 0
+    task.detailMessage = status.status === 'active' ? status.detailMessage || '' : ''
     const path = status.files?.[0]?.path
     if (path) {
       task.filePath = path
       task.filename = basename(path)
     }
-    task.percent = task.totalLength
-      ? Math.min(100, (task.completedLength / task.totalLength) * 100)
-      : 0
-    if (['complete', 'error', 'paused'].includes(status.status)) {
+    task.percent = Number.isFinite(status.progressPercent)
+      ? status.progressPercent
+      : task.totalLength
+        ? Math.min(100, (task.completedLength / task.totalLength) * 100)
+        : 0
+    if (['complete', 'partial', 'error', 'paused'].includes(status.status)) {
       task.status = status.status
       if (status.status !== 'paused') gids.delete(task.id)
-      if (status.status === 'complete') {
-        task.percent = 100
+      if (['complete', 'partial'].includes(status.status)) {
+        if (status.status === 'complete') task.percent = 100
         task.completedAt = Date.now()
       }
       task.errorMessage = status.errorMessage || ''
       task.updatedAt = Date.now()
-      if (status.status === 'complete' && !wasComplete) {
+      if (['complete', 'partial'].includes(status.status) && !wasComplete) {
         try {
           onComplete(task)
         } catch {
@@ -381,6 +386,20 @@ export function createTaskManager({
         if (unfinished(task)) throw new Error('请先取消下载，再移除记录')
         tasks = tasks.filter((item) => item.id !== id)
         cookies.delete(id)
+        changed()
+        return list()
+      }),
+    clearAll: () =>
+      serialize(async () => {
+        try {
+          for (const gid of gids.values()) await driver.remove(gid)
+        } catch {
+          // 无法逐项停止时先关闭下载引擎，避免后台任务失去记录后继续运行。
+          await driver.destroy()
+        }
+        tasks = []
+        gids.clear()
+        cookies.clear()
         changed()
         return list()
       }),

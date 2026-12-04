@@ -81,6 +81,7 @@ function registerIpc() {
   ipcMain.handle('download:resume', (_event, id, payload) => aria2.resume(id, payload))
   ipcMain.handle('download:cancel', (_event, id) => aria2.cancel(id))
   ipcMain.handle('download:remove', (_event, id) => aria2.remove(id))
+  ipcMain.handle('download:clearAll', () => aria2.clearAll())
   ipcMain.handle('download:concurrency', (_event, value) => aria2.setConcurrency(value))
   ipcMain.handle('download:openTarget', (_event, id, kind) => aria2.openTarget(id, kind, shell))
 

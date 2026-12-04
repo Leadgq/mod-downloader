@@ -22,6 +22,7 @@ const api = {
   resume: (id, payload) => invoke('download:resume', id, toPlain(payload)),
   cancel: (id) => invoke('download:cancel', id),
   remove: (id) => invoke('download:remove', id),
+  clearAll: () => invoke('download:clearAll'),
   setConcurrency: (value) => invoke('download:concurrency', value),
   openTarget: (id, kind) => invoke('download:openTarget', id, kind),
   chooseDir: () => invoke('download:chooseDir'),
