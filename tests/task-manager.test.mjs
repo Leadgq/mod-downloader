@@ -254,6 +254,98 @@ test('清空所有记录会停止未结束任务并保留本地文件', async (t
   assert.equal(f.manager.list().tasks.length, 1)
 })
 
+test('逐条添加 m3u8 到同一系列，调整顺序后合并并保存系列记录', async (t) => {
+  const merged = []
+  const f = fixture(t, {
+    mergeImpl: async ({ files, dir, name }) => {
+      merged.push(files)
+      return join(dir, `${name}-合集.mp4`)
+    }
+  })
+  const ids = []
+  for (const name of ['A', 'B', 'C']) {
+    ids.push(
+      await f.add(name, {
+        url: `https://example.com/${name}.m3u8`,
+        filename: `${name}.mp4`,
+        seriesName: '第一季'
+      })
+    )
+  }
+  assert.equal(f.manager.list().series.length, 1)
+  const groupId = f.manager.list().series[0].id
+  assert.deepEqual(f.manager.list().series[0].taskIds, ids)
+  for (const id of ids) {
+    await until(() => [...f.records.values()].some((item) => item.id === id))
+    f.complete(id)
+  }
+  await until(() => ids.every((id) => f.task(id).status === 'complete'))
+  await f.manager.reorderSeries(groupId, [ids[2], ids[0], ids[1]])
+  await f.manager.mergeSeries(groupId)
+  await until(() => f.manager.list().series[0].status === 'complete')
+  assert.deepEqual(
+    merged[0].map((file) => file.split(/[\\/]/).pop()),
+    ['C.mp4', 'A.mp4', 'B.mp4']
+  )
+  await f.manager.destroy()
+  const restored = createTaskManager({
+    driver: f.driver,
+    historyPath: f.historyPath,
+    pollMs: 10000
+  })
+  t.after(() => restored.destroy())
+  assert.deepEqual(restored.list().series[0].taskIds, [ids[2], ids[0], ids[1]])
+  assert.equal(restored.list().series[0].status, 'complete')
+  await restored.clearAll()
+  assert.deepEqual(restored.list().series, [])
+})
+
+test('不完整视频需要明确选择后才能参与系列合并', async (t) => {
+  let calls = 0
+  const f = fixture(t, {
+    mergeImpl: async ({ dir }) => {
+      calls++
+      return join(dir, '合集.mp4')
+    }
+  })
+  const options = {
+    url: 'https://example.com/video.m3u8',
+    filename: 'video.mp4',
+    seriesName: '系列'
+  }
+  const a = await f.add('a', options)
+  const b = await f.add('b', {
+    ...options,
+    url: 'https://example.com/second.m3u8',
+    filename: 'second.mp4'
+  })
+  f.complete(a)
+  const record = [...f.records.values()].find((item) => item.id === b)
+  record.status = 'partial'
+  await until(() => f.task(a).status === 'complete' && f.task(b).status === 'partial')
+  const groupId = f.manager.list().series[0].id
+  await assert.rejects(f.manager.mergeSeries(groupId), /不完整视频/)
+  await f.manager.mergeSeries(groupId, { includePartial: true })
+  await until(() => f.manager.list().series[0].status === 'complete')
+  assert.equal(calls, 1)
+  await assert.rejects(f.add('zip', { seriesName: '系列' }), /只支持.*m3u8/)
+})
+
+test('系列链接文件名相同时自动生成不同的分集文件名', async (t) => {
+  const f = fixture(t)
+  const options = {
+    url: 'https://example.com/index.m3u8',
+    filename: '',
+    seriesName: '周末视频'
+  }
+  await f.add('first', options)
+  await f.add('second', options)
+  assert.deepEqual(
+    f.manager.list().tasks.map((task) => task.filename),
+    ['周末视频-01', '周末视频-02']
+  )
+})
+
 test('引擎请求超时停止所有运行和排队任务，避免错误释放位置', async (t) => {
   const f = fixture(t)
   await f.add('a')

@@ -22,6 +22,27 @@
       :closable="false"
     />
 
+    <section
+      v-if="state.series.length && filter === 'all' && !search"
+      class="series-section"
+      aria-label="系列合并"
+    >
+      <h2>系列合并</h2>
+      <div class="series-list">
+        <SeriesCard
+          v-for="group in state.series"
+          :key="group.id"
+          :group="group"
+          :tasks="state.tasks"
+          :pending="pendingSeries.has(group.id)"
+          @reorder="(item, ids) => seriesAction('reorderSeries', item, ids)"
+          @merge="(item, options) => seriesAction('mergeSeries', item, options)"
+          @cancel="(item) => seriesAction('cancelSeriesMerge', item)"
+          @open-output="openSeriesOutput"
+        />
+      </div>
+    </section>
+
     <section class="download-workspace" aria-label="下载任务">
       <div class="list-toolbar">
         <div class="filters" role="group" aria-label="任务状态筛选">
@@ -116,6 +137,7 @@
       :submitting="submitting"
       :initial-form="form"
       :form-error="formError"
+      :series="state.series"
       @closed="formError = ''"
       @choose-dir="chooseDir"
       @submit="submit"
@@ -127,6 +149,7 @@
 import { Download, Plus, Search } from '@element-plus/icons-vue'
 import DownloadTaskCard from '../components/DownloadTaskCard.vue'
 import DownloadDialog from '../components/DownloadDialog.vue'
+import SeriesCard from '../components/SeriesCard.vue'
 import { useDownloadsPage } from '../composables/useDownloadsPage'
 
 const {
@@ -136,6 +159,7 @@ const {
   filter,
   search,
   pending,
+  pendingSeries,
   clearing,
   dialogVisible,
   editingId,
@@ -159,6 +183,8 @@ const {
   submit,
   changeLimit,
   openTarget,
+  seriesAction,
+  openSeriesOutput,
   bytes
 } = useDownloadsPage()
 </script>
@@ -205,6 +231,18 @@ h1 {
   border-radius: 16px;
   background: var(--surface);
   overflow: hidden;
+}
+.series-section {
+  margin-bottom: 20px;
+}
+.series-section > h2 {
+  font-size: 15px;
+  font-weight: 500;
+  margin: 0 0 12px;
+}
+.series-list {
+  display: grid;
+  gap: 12px;
 }
 .list-toolbar {
   padding: 16px 20px;

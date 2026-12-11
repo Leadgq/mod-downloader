@@ -28,6 +28,7 @@ export function createAria2Service({ getWindow }) {
       })
     }),
     historyPath: join(app.getPath('userData'), 'download-history.json'),
+    ffmpegPath: existsSync(ffmpegPath) ? ffmpegPath : '',
     onComplete: (task) => {
       const window = getWindow()
       if (window && !window.isDestroyed() && window.isFocused()) return
@@ -51,6 +52,14 @@ export function createAria2Service({ getWindow }) {
   })
   return {
     ...manager,
+    async openSeriesOutput(id, shell) {
+      const group = manager.list().series.find((item) => item.id === id)
+      if (!group) throw new Error('系列不存在')
+      if (!group.outputPath || !existsSync(group.outputPath))
+        throw new Error('合集文件不存在，可能已被移动或删除')
+      const error = await shell.openPath(group.outputPath)
+      if (error) throw new Error(error)
+    },
     async openTarget(id, kind, shell) {
       const task = manager.list().tasks.find((item) => item.id === id)
       if (!task) throw new Error('任务不存在')

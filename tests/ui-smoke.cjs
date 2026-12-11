@@ -90,6 +90,8 @@ app.whenReady().then(async () => {
     ipcMain.handle('download:list', () => manager.list())
     for (const method of ['add', 'pause', 'resume', 'cancel', 'remove'])
       ipcMain.handle(`download:${method}`, (_, ...args) => manager[method](...args))
+    for (const method of ['reorderSeries', 'mergeSeries', 'cancelSeriesMerge'])
+      ipcMain.handle(`download:${method}`, (_, ...args) => manager[method](...args))
     ipcMain.handle('download:concurrency', (_, value) => manager.setConcurrency(value))
     ipcMain.handle('download:chooseDir', () => dir)
     ipcMain.handle('download:openTarget', () => {
@@ -164,7 +166,10 @@ app.whenReady().then(async () => {
     await waitFor(
       "document.querySelectorAll('.task-card').length === 6 && !document.querySelector('.el-overlay-dialog')?.offsetHeight"
     )
-    assert.equal((await run("localStorage.getItem('mod-downloader')")).includes('test-cookie'), false)
+    assert.equal(
+      (await run("localStorage.getItem('mod-downloader')")).includes('test-cookie'),
+      false
+    )
     await run(
       "(() => { const input = document.querySelector('.search input'); input.value = 'new.zip'; input.dispatchEvent(new Event('input', { bubbles: true })) })()"
     )
@@ -183,10 +188,32 @@ app.whenReady().then(async () => {
     window.webContents.send('download:changed', completedState)
     await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(await run("document.querySelectorAll('.el-notification').length"), 1)
+    await run(
+      "document.querySelector('.search input').value = ''; document.querySelector('.search input').dispatchEvent(new Event('input', { bubbles: true }))"
+    )
+    await click('新建下载')
+    await waitFor("document.querySelector('#task-url')")
+    await run("document.querySelector('.el-checkbox').click()")
+    await waitFor("document.querySelector('#task-series')")
+    await run(
+      "(() => { const input = document.querySelector('#task-series'); input.focus(); input.value = '测试系列'; input.dispatchEvent(new Event('input', { bubbles: true })) })()"
+    )
+    await waitFor(
+      "[...document.querySelectorAll('.el-select-dropdown__item')].some(item => item.textContent.includes('测试系列'))"
+    )
+    await run(
+      "[...document.querySelectorAll('.el-select-dropdown__item')].find(item => item.textContent.includes('测试系列')).click()"
+    )
+    await run(
+      "(() => { const input = document.querySelector('#task-url'); input.value = 'https://example.com/part-a.m3u8'; input.dispatchEvent(new Event('input', { bubbles: true })) })()"
+    )
+    await click('添加下载')
+    await waitFor("document.querySelector('.series-card')?.textContent.includes('测试系列')")
+    assert.equal(manager.list().series[0].taskIds.length, 1)
     assert.deepEqual(failures, [])
     writeFileSync(join(output, 'result.json'), JSON.stringify({ passed: true }))
     console.log(
-      'UI smoke passed: list, filters, missing file feedback, dialog validation, adding, searching and cancelling. Screenshots: out/qa/'
+      'UI smoke passed: list, filters, dialog validation, adding, searching, cancelling and series creation. Screenshots: out/qa/'
     )
     await manager.destroy()
     window.destroy()

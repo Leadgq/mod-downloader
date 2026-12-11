@@ -48,6 +48,30 @@
       <p v-if="editingId" class="form-hint">
         保留原目录和文件名，继续使用已下载的部分文件。请确认新链接仍指向同一个文件。
       </p>
+      <div v-if="!editingId" class="form-field">
+        <el-checkbox v-model="form.joinSeries" :disabled="submitting">加入系列合并</el-checkbox>
+        <template v-if="form.joinSeries">
+          <label for="task-series">系列名称</label>
+          <el-select
+            id="task-series"
+            v-model="form.seriesName"
+            filterable
+            allow-create
+            default-first-option
+            placeholder="输入新系列名称，或选择已有系列"
+            :disabled="submitting"
+          >
+            <el-option
+              v-for="item in availableSeries"
+              :key="item.id"
+              :label="item.name"
+              :value="item.name"
+            />
+          </el-select>
+          <p class="form-hint">留空文件名会自动编号；视频按添加顺序排列，下载完成后手动合并。</p>
+        </template>
+      </div>
+      <p v-else-if="form.seriesName" class="form-hint">所属系列：{{ form.seriesName }}</p>
       <el-collapse :model-value="advanced" @update:model-value="emit('update:advanced', $event)">
         <el-collapse-item title="高级设置 · 查询参数、Cookie、连接数" name="advanced">
           <div class="advanced-body">
@@ -118,7 +142,7 @@
 </template>
 
 <script setup>
-import { reactive, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { Delete } from '@element-plus/icons-vue'
 
 const props = defineProps({
@@ -127,10 +151,23 @@ const props = defineProps({
   submitting: Boolean,
   initialForm: { type: Object, required: true },
   formError: String,
-  advanced: { type: Array, required: true }
+  advanced: { type: Array, required: true },
+  series: { type: Array, default: () => [] }
 })
 const emit = defineEmits(['update:visible', 'update:advanced', 'closed', 'choose-dir', 'submit'])
-const form = reactive({ url: '', dir: '', filename: '', query: [], cookie: '', connections: 8 })
+const form = reactive({
+  url: '',
+  dir: '',
+  filename: '',
+  query: [],
+  cookie: '',
+  connections: 8,
+  joinSeries: false,
+  seriesName: ''
+})
+const availableSeries = computed(() =>
+  props.series.filter((item) => item.dir.toLowerCase() === form.dir.toLowerCase())
+)
 watch(
   () => props.visible,
   (visible) => {

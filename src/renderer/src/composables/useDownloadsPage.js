@@ -5,7 +5,7 @@ import { bytes, displayName, isHistory } from '../utils/downloadFormat'
 
 export function useDownloadsPage() {
   const store = useConfigStore()
-  const state = reactive({ tasks: [], maxConcurrent: 2, revision: -1, warning: '' })
+  const state = reactive({ tasks: [], series: [], maxConcurrent: 2, revision: -1, warning: '' })
   const loading = ref(true)
   const loadError = ref('')
   const filter = ref('all')
@@ -18,7 +18,16 @@ export function useDownloadsPage() {
   const changingLimit = ref(false)
   const formError = ref('')
   const advanced = ref([])
-  const form = reactive({ url: '', dir: '', filename: '', query: [], cookie: '', connections: 8 })
+  const form = reactive({
+    url: '',
+    dir: '',
+    filename: '',
+    query: [],
+    cookie: '',
+    connections: 8,
+    joinSeries: false,
+    seriesName: ''
+  })
   const filters = [
     { key: 'all', label: '全部' },
     { key: 'ongoing', label: '进行中' },
@@ -161,7 +170,9 @@ export function useDownloadsPage() {
       filename: store.filename,
       query: store.query.map((item) => ({ ...item })),
       cookie: '',
-      connections: store.connections
+      connections: store.connections,
+      joinSeries: false,
+      seriesName: ''
     })
     advanced.value = []
     formError.value = ''
@@ -175,7 +186,9 @@ export function useDownloadsPage() {
       filename: task.filename,
       query: task.query.map((item) => ({ ...item })),
       cookie: '',
-      connections: task.connectionsLimit
+      connections: task.connectionsLimit,
+      joinSeries: Boolean(task.seriesId),
+      seriesName: task.seriesName || ''
     })
     advanced.value = ['advanced']
     formError.value = task.needsCookie ? '请重新填写此任务使用的 Cookie。' : ''
@@ -200,6 +213,10 @@ export function useDownloadsPage() {
       formError.value = '请填写下载地址并选择保存目录。'
       return
     }
+    if (!editingId.value && formData.joinSeries && !formData.seriesName.trim()) {
+      formError.value = '请输入系列名称。'
+      return
+    }
     if (
       editingId.value &&
       state.tasks.find((task) => task.id === editingId.value)?.needsCookie &&
@@ -214,7 +231,8 @@ export function useDownloadsPage() {
         ...formData,
         query: formData.query.map(({ key, value }) => ({ key, value })),
         url: formData.url.trim(),
-        filename: formData.filename.trim()
+        filename: formData.filename.trim(),
+        seriesName: formData.joinSeries ? formData.seriesName.trim() : ''
       }
       const result = editingId.value
         ? await window.api.resume(editingId.value, payload)
@@ -223,6 +241,8 @@ export function useDownloadsPage() {
       if (!editingId.value) {
         const savedSettings = { ...payload }
         delete savedSettings.cookie
+        delete savedSettings.joinSeries
+        delete savedSettings.seriesName
         Object.assign(store, savedSettings, { query: formData.query.map((item) => ({ ...item })) })
       }
       dialogVisible.value = false
@@ -251,6 +271,25 @@ export function useDownloadsPage() {
       ElMessage.error(error.message)
     }
   }
+  const pendingSeries = reactive(new Set())
+  async function seriesAction(method, group, ...args) {
+    if (pendingSeries.has(group.id)) return
+    pendingSeries.add(group.id)
+    try {
+      apply(await window.api[method](group.id, ...args))
+    } catch (error) {
+      ElMessage.error(error.message)
+    } finally {
+      pendingSeries.delete(group.id)
+    }
+  }
+  async function openSeriesOutput(group) {
+    try {
+      await window.api.openSeriesOutput(group.id)
+    } catch (error) {
+      ElMessage.error(error.message)
+    }
+  }
   let unsubscribe
   onMounted(() => {
     // Subscribe first; revisions prevent an older initial response overwriting a live update.
@@ -266,6 +305,7 @@ export function useDownloadsPage() {
     filter,
     search,
     pending,
+    pendingSeries,
     clearing,
     dialogVisible,
     editingId,
@@ -289,6 +329,8 @@ export function useDownloadsPage() {
     submit,
     changeLimit,
     openTarget,
+    seriesAction,
+    openSeriesOutput,
     bytes
   }
 }

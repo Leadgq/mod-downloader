@@ -82,6 +82,10 @@ function registerIpc() {
   ipcMain.handle('download:cancel', (_event, id) => aria2.cancel(id))
   ipcMain.handle('download:remove', (_event, id) => aria2.remove(id))
   ipcMain.handle('download:clearAll', () => aria2.clearAll())
+  ipcMain.handle('series:reorder', (_event, id, taskIds) => aria2.reorderSeries(id, taskIds))
+  ipcMain.handle('series:merge', (_event, id, options) => aria2.mergeSeries(id, options))
+  ipcMain.handle('series:cancelMerge', (_event, id) => aria2.cancelSeriesMerge(id))
+  ipcMain.handle('series:openOutput', (_event, id) => aria2.openSeriesOutput(id, shell))
   ipcMain.handle('download:concurrency', (_event, value) => aria2.setConcurrency(value))
   ipcMain.handle('download:openTarget', (_event, id, kind) => aria2.openTarget(id, kind, shell))
 
